@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MAPGIS</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet.draw/1.0.4/leaflet.draw.css"/>
+    <style>
+        body { margin: 0; padding: 0; }
+        #map { height: 100vh; width: 100%; background-color: #f0f0f0; }
+        .leaflet-container { cursor: crosshair; }
+        #zoom-level { position: absolute; top: 10px; right: 10px; background: rgba(255, 255, 255, 0.8); padding: 5px 10px; border-radius: 5px; border: 1px solid #ccc; z-index: 800; font-family: Arial, sans-serif; font-size: 14px; }
+        .leaflet-control-layers { background: rgba(255, 255, 255, 0.8); border-radius: 5px; }
+        .street-label-text { text-align: center; white-space: nowrap; color: #000000; font-size: 12px; font-weight: bold; paint-order: stroke; stroke: #FFFFFF; stroke-width: 2.5px; stroke-linecap: butt; stroke-linejoin: miter; }
+        .settlement-label { background: transparent; border: 0; box-shadow: none; color: #FFFF00; font-size: 14px; font-weight: bold; text-shadow: 1px 1px 3px #000, -1px -1px 3px #000, 1px -1px 3px #000, -1px 1px 3px #000; }
+        .number-label { color: #000000; font-weight: bold; text-align: center; background: transparent; border: none; box-shadow: none; }
+        .leaflet-control-search button { background-color: white; border: 2px solid #ccc; border-radius: 4px; width: 30px; height: 30px; font-size: 1.2em; cursor: pointer; margin-top: 10px; }
+        .leaflet-control-search button:hover { background-color: #f4f4f4; }
+
+        /* Loader Styles */
+        .loader-container {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.6);
+            z-index: 10000;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+        .loader {
+            border: 8px solid #f3f3f3;
+            border-radius: 50%;
+            border-top: 8px solid #3498db;
+            width: 60px;
+            height: 60px;
+            animation: spin 1.5s linear infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body>
+    <div id="loader" class="loader-container" style="display: none;"><div class="loader"></div></div>
+    <div id="map"></div>
+    <div id="zoom-level"></div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet.draw/1.0.4/leaflet.draw.js"></script>
+    <script src="./layers/leaflet.textpath.js"></script>
+
+    <script>
+        document.addEventListener("DOMContentLoaded", async function() {
+            const startCoordinates = [21.96, -102.35];
+            const initialZoom = 13;
+            const map = L.map('map').setView(startCoordinates, initialZoom);
+
+            L.tileLayer('https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}', {
+                attribution: '&copy; Google',
+                maxZoom: 20,
+                opacity: 0.5
+            }).addTo(map);
+            
+            L.control.scale({ metric: true, imperial: false }).addTo(map);
+            const zoomLevelDiv = document.getElementById('zoom-level');
+            const loader = document.getElementById('loader');
+
+            async function loadGeoJSON(url) {
+                const response = await fetch(url, { cache: 'reload' });
+                if (!response.ok) { throw new Error(`No se pudo cargar el archivo ${url} (Estado: ${response.status})`); }
+                return await response.json();
+            }
+
+            // --- Capas Dinámicas (se inicializan vacías) ---
+            const callesLayer = L.geoJSON(null, {
+                style: { color: "#e54a00", weight: 2.5, opacity: 0.8 },
+                onEachFeature: function (feature, layer) {
+                    if (feature.properties?.NOM_VIALID) {
+                        layer.setText(feature.properties.NOM_VIALID, { center: true, attributes: { class: 'street-label-text' } });
+                    }
+                }
+            });
+
+            const numerosLayer = L.geoJSON(null, {
+                pointToLayer: function(feature, latlng) {
+                    if (feature.properties?.NUM_EXT) {
+                        return L.marker(latlng, {
+                            icon: L.divIcon({
+                                className: 'number-label',
+                                html: `<div>${feature.properties.NUM_EXT}</div>`
+                            })
+                        });
+                    }
+                }
+            });
+
+            async function updateDynamicLayer(layer, url, minZoom) {
+                if (map.getZoom() < minZoom) {
+                    layer.clearLayers();
+                    return;
+                }
+
+                loader.style.display = 'flex';
+                try {
+                    const bounds = map.getBounds();
+                    const fetchUrl = `${url}?min_lon=${bounds.getWest()}&min_lat=${bounds.getSouth()}&max_lon=${bounds.getEast()}&max_lat=${bounds.getNorth()}`;
+                    const response = await fetch(fetchUrl);
+                    if (!response.ok) throw new Error(`Error fetching data from ${url}`);
+                    
+                    const data = await response.json();
+                    layer.clearLayers();
+                    layer.addData(data);
+                    
+                    if (!map.hasLayer(layer)) {
+                        map.addLayer(layer);
+                    }
+                } catch (error) {
+                    console.error(`Error updating layer for ${url}:`, error);
+                } finally {
+                    loader.style.display = 'none';
+                }
+            }
+
+            const updateCallesLayer = () => updateDynamicLayer(callesLayer, '/calles', 18);
+            const updateNumerosLayer = () => updateDynamicLayer(numerosLayer, '/numeros', 19);
+
+            try {
+                loader.style.display = 'flex';
+                const asentamientosData = await loadGeoJSON('./layers/asentamientos.geojson');
+                loader.style.display = 'none';
+
+                const drawnItems = new L.FeatureGroup().addTo(map);
+
+                const asentamientosLayer = L.geoJSON(asentamientosData, {
+                    style: { color: '#000000', weight: 1, dashArray: '5, 5', fillOpacity: 0 },
+                    onEachFeature: function (feature, layer) {
+                        if (feature.properties?.nomasen) {
+                            layer.bindTooltip(feature.properties.nomasen, { permanent: true, direction: 'center', className: 'settlement-label' });
+                        }
+                    }
+                });
+
+                const highlightLayer = L.geoJSON(null, { style: { color: '#FFFF00', weight: 5, fillOpacity: 0.5 } }).addTo(map);
+
+                const baseMaps = { "Satélite": L.tileLayer('https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}') };
+                const overlayMaps = { "Asentamientos": asentamientosLayer, "Calles": callesLayer, "Números Oficiales": numerosLayer, "Dibujos": drawnItems };
+                L.control.layers(baseMaps, overlayMaps, { position: 'topright' }).addTo(map);
+
+                function updateLayerVisibility() {
+                    const zoom = map.getZoom();
+                    zoomLevelDiv.innerHTML = 'Zoom: ' + zoom;
+                    if (zoom >= 15) { if (!map.hasLayer(asentamientosLayer)) { map.addLayer(asentamientosLayer); } } 
+                    else { if (map.hasLayer(asentamientosLayer)) { map.removeLayer(asentamientosLayer); } }
+                }
+
+                map.on('zoomend', updateLayerVisibility);
+                map.on('moveend', () => {
+                    updateCallesLayer();
+                    updateNumerosLayer();
+                });
+                updateLayerVisibility();
+                updateCallesLayer();
+                updateNumerosLayer();
+
+                const drawControl = new L.Control.Draw({ edit: { featureGroup: drawnItems }, draw: { polygon: true, polyline: true, marker: true, rectangle: false, circle: false, circlemarker: false } });
+                map.addControl(drawControl);
+
+                // Las búsquedas de calles y números se han desactivado.
+
+                const SearchSettlements = L.Control.extend({ onAdd: function(map) { const c = L.DomUtil.create('div', 'leaflet-bar leaflet-control leaflet-control-search'); const b = L.DomUtil.create('button', '', c); b.innerHTML = '🏠'; b.title = 'Buscar asentamiento'; L.DomEvent.on(b, 'click', L.DomEvent.stop).on(b, 'click', this._performSearch, this); return c; }, _performSearch: function() { const name = prompt("Buscar nombre de asentamiento:"); if (!name) return; highlightLayer.clearLayers(); const found = asentamientosData.features.find(f => f.properties.nomasen && f.properties.nomasen.toLowerCase() === name.trim().toLowerCase()); if (found) { const l = L.geoJSON(found); map.fitBounds(l.getBounds().pad(0.1)); highlightLayer.addData(found); } else { alert('Asentamiento "' + name + '" no encontrado.'); } } });
+                new SearchSettlements({ position: 'topleft' }).addTo(map);
+
+            } catch (error) {
+                loader.style.display = 'none';
+                console.error("Error al cargar las capas GeoJSON:", error);
+                alert("No se pudieron cargar los datos de las capas. Asegúrate de que los archivos geojson existen en la carpeta 'layers'.\nDetalle: " + error.message);
+            }
+
+            map.on(L.Draw.Event.CREATED, e => { drawnItems.addLayer(e.layer); exportToGeoJSON(drawnItems); });
+            map.on(L.Draw.Event.EDITED, () => exportToGeoJSON(drawnItems));
+            map.on(L.Draw.Event.DELETED, () => exportToGeoJSON(drawnItems));
+
+            function exportToGeoJSON(layers) {
+                const geojsonData = layers.toGeoJSON();
+                if (geojsonData.features.length === 0) return;
+                const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(geojsonData, null, 2));
+                let dl = document.getElementById('download-link');
+                if (!dl) { dl = document.createElement('a'); dl.id = 'download-link'; dl.style.display = 'none'; document.body.appendChild(dl); }
+                dl.href = dataStr;
+                dl.download = 'dibujo.geojson';
+                dl.click();
+            }
+        });
+    </script>
+</body>
+</html>
